@@ -1,8 +1,8 @@
 import type { FixtureInfo, Player as SquadPlayer } from '@/lib/biwenger';
 import { buildPlayerContextInfo, parseRoundNumber } from '@/lib/player-context';
 
-const API = 'https://api.anthropic.com/v1/messages';
-const API_KEY = process.env.ANTHROPIC_API_KEY || '';
+const API = 'https://api.groq.com/openai/v1/chat/completions';
+const API_KEY = process.env.GROQ_API_KEY || '';
 const DEMO_MODE = !API_KEY;
 
 export type AnalysisStrategy = 'conservador' | 'equilibrado' | 'agresivo';
@@ -274,25 +274,28 @@ export async function askClaude(prompt: string): Promise<string> {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      'x-api-key': API_KEY,
-      'anthropic-version': '2023-06-01',
+      'Authorization': `Bearer ${API_KEY}`,
     },
     body: JSON.stringify({
-      model: 'claude-sonnet-4-20250514',
+      model: 'meta-llama/llama-4-scout-17b-16e-instruct',
       max_tokens: 1900,
-      system:
-        'Eres un experto en fantasy LaLiga. Respondes siempre en espanol y con foco total en decisiones accionables.',
-      messages: [{ role: 'user', content: prompt }],
+      messages: [
+        {
+          role: 'system',
+          content: 'Eres un experto en fantasy LaLiga. Respondes siempre en espanol y con foco total en decisiones accionables.',
+        },
+        { role: 'user', content: prompt },
+      ],
     }),
   });
 
   if (!res.ok) {
     const err = await res.text();
-    throw new Error(`Claude API error ${res.status}: ${err}`);
+    throw new Error(`Groq API error ${res.status}: ${err}`);
   }
 
   const data = await res.json();
-  return data.content?.[0]?.text || '';
+  return data.choices?.[0]?.message?.content || '';
 }
 
 function clamp(value: number, min: number, max: number) {
@@ -437,48 +440,6 @@ function workloadSwing(player: SquadPlayer) {
 
   if (context.daysToFixture !== null && context.daysToFixture <= 1 && (player.flag === 'risk' || player.status === 'doubtful')) {
     swing -= 0.35;
-  }
-
-  return swing;
-}
-
-function schedulePressureSwing(player: SquadPlayer) {
-  const context = playerContextInfo(player);
-  let swing = 0;
-
-  if (context.schedulePressure === 'alta') {
-    swing -= player.flag === 'risk' || player.status === 'doubtful' ? 1.15 : 0.35;
-
-    if (context.workloadTier === 'alta' || context.workloadTier === 'muy_alta') {
-      swing -= 0.45;
-    }
-
-    if ((context.estimatedMinutesMax || 90) <= 60) {
-      swing -= 0.4;
-    }
-  } else if (context.schedulePressure === 'media') {
-    swing -= player.flag === 'risk' ? 0.45 : 0.12;
-  }
-
-  return swing;
-}
-
-function motivationSwing(player: SquadPlayer) {
-  const context = playerContextInfo(player);
-  let swing = 0;
-
-  if (context.teamMotivation === 'alta') {
-    if (context.estimatedStartConfidence >= 78 && context.appearanceStreak >= 2) {
-      swing += 0.45;
-    } else if (context.estimatedStartConfidence <= 58 || player.flag === 'return') {
-      swing -= 0.3;
-    }
-  } else if (context.teamMotivation === 'baja') {
-    if (player.flag === 'risk' || player.flag === 'return' || context.schedulePressure === 'alta') {
-      swing -= 0.4;
-    } else if (context.estimatedStartConfidence >= 82 && context.appearanceStreak >= 3) {
-      swing += 0.1;
-    }
   }
 
   return swing;
@@ -650,8 +611,6 @@ function playerLineupScore(player: SquadPlayer, strategy: AnalysisStrategy = 'eq
   score += reliabilitySwing(player) * profile.lineup.reliabilityWeight;
   score += availabilitySwing(player) * profile.lineup.availabilityWeight;
   score += workloadSwing(player) * profile.lineup.workloadWeight;
-  score += schedulePressureSwing(player) * profile.lineup.workloadWeight;
-  score += motivationSwing(player) * profile.lineup.availabilityWeight;
   score += liveSignalSwing(player) * profile.lineup.liveWeight;
   score += managedReturnStrategySwing(player, strategy);
 
@@ -671,14 +630,12 @@ function playerScoreBreakdown(player: SquadPlayer, strategy: AnalysisStrategy = 
   const reliability = reliabilitySwing(player) * profile.lineup.reliabilityWeight;
   const availability = availabilitySwing(player) * profile.lineup.availabilityWeight;
   const workload = workloadSwing(player) * profile.lineup.workloadWeight;
-  const schedule = schedulePressureSwing(player) * profile.lineup.workloadWeight;
-  const motivation = motivationSwing(player) * profile.lineup.availabilityWeight;
   const live = liveSignalSwing(player) * profile.lineup.liveWeight;
   const managed = managedReturnStrategySwing(player, strategy);
   const doubtful = player.status === 'doubtful' ? -profile.lineup.doubtfulPenalty : 0;
 
   return {
-    total: reliable + recent + fixture + flags + reliability + availability + workload + schedule + motivation + live + managed + doubtful,
+    total: reliable + recent + fixture + flags + reliability + availability + workload + live + managed + doubtful,
     reliable,
     recent,
     fixture,
@@ -686,8 +643,6 @@ function playerScoreBreakdown(player: SquadPlayer, strategy: AnalysisStrategy = 
     reliability,
     availability,
     workload,
-    schedule,
-    motivation,
     live,
     managed,
   };
@@ -774,26 +729,6 @@ function workloadSummary(player: SquadPlayer) {
   return `${loadLabel}, presencia del ${sharePct}% del calendario`;
 }
 
-function motivationSummary(player: SquadPlayer) {
-  const context = playerContextInfo(player);
-
-  if (!context.teamMotivationNote) {
-    return '';
-  }
-
-  return context.teamMotivationNote;
-}
-
-function schedulePressureSummary(player: SquadPlayer) {
-  const context = playerContextInfo(player);
-
-  if (!context.schedulePressureNote) {
-    return '';
-  }
-
-  return context.schedulePressureNote;
-}
-
 function signalSummary(player: SquadPlayer) {
   if (player.status === 'doubtful') {
     return 'arrastra senal de duda';
@@ -859,24 +794,20 @@ function liveSignalSummary(player: SquadPlayer) {
 }
 
 function baseProfileReason(player: SquadPlayer) {
-  const priorityParts = [
-    schedulePressureSummary(player),
-    motivationSummary(player),
-    recoverySummary(player),
-    liveSignalSummary(player),
-    signalSummary(player),
-  ].filter(Boolean);
-  const supportParts = [
+  const parts = [
     seasonSampleSummary(player),
     continuitySummary(player),
     trendSummary(player),
     startConfidenceSummary(player),
     minutesSummary(player),
     workloadSummary(player),
+    recoverySummary(player),
     scheduleWindowSummary(player),
+    liveSignalSummary(player),
+    signalSummary(player),
   ].filter(Boolean);
 
-  return [...priorityParts, ...supportParts].slice(0, 5).join(', ');
+  return parts.slice(0, 5).join(', ');
 }
 
 function captainScore(player: SquadPlayer, strategy: AnalysisStrategy = 'equilibrado') {
@@ -1101,8 +1032,8 @@ function buildActions(
     .sort((a, b) => playerLineupScore(a, strategy) - playerLineupScore(b, strategy))[0];
   const formationHint =
     bestBenchMid &&
-    weakestStarterDef &&
-    playerLineupScore(bestBenchMid, strategy) > playerLineupScore(weakestStarterDef, strategy)
+      weakestStarterDef &&
+      playerLineupScore(bestBenchMid, strategy) > playerLineupScore(weakestStarterDef, strategy)
       ? ` El cuarto medio ${bestBenchMid.name} aprieta mas que tu defensa mas floja (${weakestStarterDef.name}), asi que una variante tipo 3-4-3 queda muy abierta.`
       : '';
 
@@ -1743,8 +1674,8 @@ function finalizeAnalysis(raw: unknown, squad: SquadPlayer[], context: AnalysisC
     typeof row.capitan === 'string' && finalOnce.includes(row.capitan) ? row.capitan : fallback.captain;
   const viceCandidate =
     typeof row.vicecapitan === 'string' &&
-    finalOnce.includes(row.vicecapitan) &&
-    row.vicecapitan !== captainCandidate
+      finalOnce.includes(row.vicecapitan) &&
+      row.vicecapitan !== captainCandidate
       ? row.vicecapitan
       : fallback.vicecaptain !== captainCandidate
         ? fallback.vicecaptain
@@ -1753,7 +1684,7 @@ function finalizeAnalysis(raw: unknown, squad: SquadPlayer[], context: AnalysisC
   const starters = finalOnce.map((name) => findPlayer(squad, name)).filter(Boolean) as SquadPlayer[];
   const confidence = clamp(
     Number((row.resumen as Record<string, unknown> | undefined)?.confianza_general) ||
-      confidenceFromSquad(squad, finalOnce, strategy),
+    confidenceFromSquad(squad, finalOnce, strategy),
     0,
     100
   );
@@ -1780,12 +1711,12 @@ function finalizeAnalysis(raw: unknown, squad: SquadPlayer[], context: AnalysisC
     resumen: {
       titular:
         typeof (row.resumen as Record<string, unknown> | undefined)?.titular === 'string' &&
-        (row.resumen as Record<string, unknown>).titular
+          (row.resumen as Record<string, unknown>).titular
           ? String((row.resumen as Record<string, unknown>).titular)
           : 'Que hacer hoy',
       plan:
         typeof (row.resumen as Record<string, unknown> | undefined)?.plan === 'string' &&
-        (row.resumen as Record<string, unknown>).plan
+          (row.resumen as Record<string, unknown>).plan
           ? String((row.resumen as Record<string, unknown>).plan)
           : `Asegura el bloque titular con un sesgo ${profile.label.toLowerCase()}, deja fuera el riesgo innecesario y usa el fixture real de cada jugador para no regalar puntos. ${fallback.formationReason}`,
       confianza_general: confidence,
@@ -1882,28 +1813,22 @@ export async function analyzeSquad(squad: SquadPlayer[], context: AnalysisContex
       blanco_reciente: playerContextInfo(player).recentBlankStreak,
       carga: playerContextInfo(player).workloadTier,
       partido_en_dias: playerContextInfo(player).daysToFixture,
-      motivacion_equipo: playerContextInfo(player).teamMotivation,
-      nota_objetivo_equipo: playerContextInfo(player).teamMotivationNote,
-      proxima_carga_equipo: playerContextInfo(player).schedulePressure,
-      nota_calendario_equipo: playerContextInfo(player).schedulePressureNote,
-      siguiente_partido_equipo_en_dias: playerContextInfo(player).nextMatchGapDays,
-      siguiente_competicion_equipo: playerContextInfo(player).nextMatchCompetition,
       senal_viva: player.live
         ? {
-            flag: player.live.flag,
-            confianza: player.live.confidence,
-            fuentes: player.live.sourceCount,
-            hace_minutos: player.live.freshnessMinutes,
-            resumen: player.live.summary,
-          }
+          flag: player.live.flag,
+          confianza: player.live.confidence,
+          fuentes: player.live.sourceCount,
+          hace_minutos: player.live.freshnessMinutes,
+          resumen: player.live.summary,
+        }
         : null,
     },
     perfil_minutos: managedReturnProfile(player)?.likelyManagedReturn
       ? {
-          tipo: 'vuelta_con_minutos_gestionados',
-          apariciones_recientes: currentAppearanceStreak(player),
-          media_reciente: Number(managedReturnProfile(player)?.recentAverage.toFixed(1) || 0),
-        }
+        tipo: 'vuelta_con_minutos_gestionados',
+        apariciones_recientes: currentAppearanceStreak(player),
+        media_reciente: Number(managedReturnProfile(player)?.recentAverage.toFixed(1) || 0),
+      }
       : null,
     nombre: player.name,
     posicion: player.pos,
@@ -1917,11 +1842,11 @@ export async function analyzeSquad(squad: SquadPlayer[], context: AnalysisContex
     contexto_usuario: flagDesc(player.flag),
     proximo_partido: player.fixture
       ? {
-          jornada: player.fixture.round || jornadaLabel,
-          rival: player.fixture.opponent,
-          condicion: player.fixture.isHome ? 'casa' : 'fuera',
-          dificultad: player.fixture.difficulty,
-        }
+        jornada: player.fixture.round || jornadaLabel,
+        rival: player.fixture.opponent,
+        condicion: player.fixture.isHome ? 'casa' : 'fuera',
+        dificultad: player.fixture.difficulty,
+      }
       : null,
   }));
 
@@ -1934,7 +1859,6 @@ CONTEXTO GLOBAL:
 - Jornada detectada: ${jornadaLabel}
 - Estrategia pedida: ${strategyProfile.label}. ${strategyProfile.prompt}
 - Cada jugador puede tener su propio rival y su propia condicion casa/fuera en el campo "proximo_partido".
-- La "lectura_gratis" ya te avisa si el equipo sigue peleando algo importante en liga y si trae otra carga cercana de calendario.
 - Si falta fixture en algun jugador, no inventes datos; apoya tu decision en media, forma y riesgo.
 
 REGLAS CLAVE:
@@ -1947,11 +1871,10 @@ REGLAS CLAVE:
 7. Quiero 11 titulares exactos y 4 suplentes ordenados.
 8. Usa el rival, la dificultad y casa/fuera de cada jugador; no trates a toda la plantilla como si tuviera el mismo partido.
 9. Si dos jugadores tienen nivel parecido, prioriza el que llega con mejor cruce y menos riesgo.
-10. Usa la "lectura_gratis" para medir continuidad, confianza de salida, ventana de minutos, carga, objetivo liguero, congestion de calendario y senales vivas antes de sentar o meter a alguien.
-11. Penaliza jugadores con muy pocos partidos jugados o con ultimas 5 jornadas en cero si parecen suplentes estructurales.
-12. Distingue entre "vuelve" y "vuelve con minutos gestionados": un jugador top recien recuperado puede ser util por techo, pero no lo vendas como fijo ni como capitan hasta ver continuidad real.
-13. Si el equipo tiene otro partido importante muy cerca o sigue peleando algo grande en liga, dejalo reflejado en la explicacion del jugador cuando cambie la decision.
-14. Elige la mejor formacion para esta plantilla. No asumas 4-3-3 si 3-4-3, 3-5-2, 4-4-2 o 4-5-1 maximizan mas puntos esperados.
+10. Usa la "lectura_gratis" para medir continuidad, confianza de salida, ventana de minutos, carga y senales vivas antes de sentar o meter a alguien.
+10. Penaliza jugadores con muy pocos partidos jugados o con ultimas 5 jornadas en cero si parecen suplentes estructurales.
+11. Distingue entre "vuelve" y "vuelve con minutos gestionados": un jugador top recien recuperado puede ser util por techo, pero no lo vendas como fijo ni como capitan hasta ver continuidad real.
+12. Elige la mejor formacion para esta plantilla. No asumas 4-3-3 si 3-4-3, 3-5-2, 4-4-2 o 4-5-1 maximizan mas puntos esperados.
 
 Responde SOLO con JSON:
 {
