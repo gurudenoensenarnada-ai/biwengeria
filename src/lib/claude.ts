@@ -257,12 +257,56 @@ type AnalysisResult = {
     titular: string;
     plan: string;
     confianza_general: number;
+    razonamiento?: string;
+    precio_equipo?: number;
   };
   acciones_hoy?: AnalysisAction[];
   radar?: AnalysisRadar[];
   decisiones_jugadores?: PlayerDecision[];
   argumentos_once?: PlayerDecision[];
   argumentos_banquillo?: PlayerDecision[];
+  debugScores?: {
+    name: string;
+    pos: string;
+    total: number;
+    reliable: number;
+    recent: number;
+    fixture: number;
+    flags: number;
+    reliability: number;
+    availability: number;
+    workload: number;
+    live: number;
+    managed: number;
+    bounceBack: number;
+    momentum: number;
+    motivation: number;
+    consistency: number;
+    zeroRate: number;
+    ceiling: number;
+    priceExp: number;
+    schedule: number;
+    trendSlope: number;
+    recencyW: number;
+    scarcity: number;
+    stack: number;
+    posRelative: number;
+    clutch: number;
+    fatigue: number;
+    marginal: number;
+    timing: number;
+    diversification: number;
+    cleanSheet: number;
+    seasonPhase: number;
+    meanReversion: number;
+    derby: number;
+    depthOpportunity: number;
+    peakRatio: number;
+    starterAvg: number;
+    status: string;
+    lastFive: number[];
+    role: 'starter' | 'bench' | 'out';
+  }[];
 };
 
 export async function askClaude(prompt: string): Promise<string> {
@@ -489,22 +533,420 @@ function fixtureSwing(player: SquadPlayer) {
     return 0;
   }
 
-  let swing = (3 - fixture.difficulty) * 0.85;
-  swing += fixture.isHome ? 0.55 : -0.2;
+  let swing = (3 - fixture.difficulty) * 1.1;
+  
+  if (fixture.isHome) {
+    swing += fixture.difficulty <= 2 ? 0.8 : 0.4;
+  } else {
+    swing -= fixture.difficulty >= 4 ? 1.2 : 0.4;
+  }
 
   if (player.pos === 'PT' || player.pos === 'DF') {
-    swing += (3 - fixture.difficulty) * 0.35;
+    swing += (3 - fixture.difficulty) * 0.45;
   }
 
   if (player.pos === 'DL' && fixture.difficulty <= 2) {
-    swing += 0.35;
+    swing += 0.5;
   }
 
   if (fixture.difficulty >= 5 && (player.pos === 'PT' || player.pos === 'DF')) {
-    swing -= 0.5;
+    swing -= 0.8;
   }
 
   return swing;
+}
+
+function bounceBackSwing(player: SquadPlayer) {
+  const context = playerContextInfo(player);
+  if (player.status !== 'fit' || context.recentAppearances === 0 || !player.lastFive || player.lastFive.length < 2) return 0;
+  
+  const isPremium = player.avgPts >= 5 || player.price >= 8000000;
+  const blankedLast = player.lastFive[0] <= 0 && player.lastFive[1] > 0;
+  
+  if (isPremium && blankedLast) {
+    return 1.8;
+  }
+  return 0;
+}
+
+function momentumSwing(player: SquadPlayer) {
+  if (!player.lastFive || player.lastFive.length < 3) return 0;
+  if (player.lastFive[0] > player.lastFive[1] && player.lastFive[1] > player.lastFive[2] && player.lastFive[0] >= 6) {
+    return 1.8;
+  }
+  if (player.lastFive[0] >= 6 && player.lastFive[1] >= 6 && player.lastFive[2] >= 6) {
+    return 1.4;
+  }
+  return 0;
+}
+
+function motivationSwing(player: SquadPlayer) {
+  const context = playerContextInfo(player);
+  if (context.teamMotivation === 'alta') return 0.8;
+  if (context.teamMotivation === 'baja') return -0.8;
+  return 0;
+}
+
+function consistencySwing(player: SquadPlayer) {
+  const scores = player.lastFive.filter((v) => v > 0);
+  if (scores.length < 2) return -0.6;
+  const mean = average(scores);
+  const variance = scores.reduce((sum, v) => sum + (v - mean) ** 2, 0) / scores.length;
+  const stdDev = Math.sqrt(variance);
+  const cv = mean > 0 ? stdDev / mean : 1;
+  const isPremium = player.avgPts >= 5.0 || player.price >= 8000000;
+  
+  if (cv <= 0.25) return 1.0;
+  if (cv <= 0.45) return 0.4;
+  if (cv >= 0.8) return isPremium ? 0 : -0.8; // Perdonar inconsistencia por lesiones a los cracks
+  return 0;
+}
+
+function zeroRateSwing(player: SquadPlayer) {
+  if (!player.lastFive || player.lastFive.length === 0) return -1.5;
+  const zeros = player.lastFive.filter((v) => v <= 0).length;
+  const rate = zeros / player.lastFive.length;
+  const isPremium = player.avgPts >= 5.0 || player.price >= 8000000;
+  
+  // Los cracks no rotan por decisión técnica, sus roscos son lesiones o tarjetas.
+  // Si están disponibles (status fit), ignoramos la penalización por roscos.
+  if (isPremium && player.status === 'fit') {
+    return rate === 0 ? 0.5 : 0;
+  }
+  
+  if (rate >= 0.8) return -3.5;
+  if (rate >= 0.6) return -2.2;
+  if (rate >= 0.4) return -1.0;
+  if (rate === 0) return 0.5;
+  return 0;
+}
+
+function ceilingSwing(player: SquadPlayer, strategy: AnalysisStrategy) {
+  if (!player.lastFive || player.lastFive.length === 0) return 0;
+  const maxScore = Math.max(...player.lastFive);
+  const strategyMult = strategy === 'agresivo' ? 1.5 : strategy === 'conservador' ? 0.5 : 1.0;
+  if (maxScore >= 12) return 1.2 * strategyMult;
+  if (maxScore >= 8) return 0.6 * strategyMult;
+  if (maxScore <= 2 && player.lastFive.length >= 3) return -0.5;
+  return 0;
+}
+
+function priceExpectationSwing(player: SquadPlayer) {
+  const priceM = player.price / 1e6;
+  if (priceM >= 12 && player.avgPts < 4) return -1.5;
+  if (priceM >= 8 && player.avgPts < 3) return -1.2;
+  if (priceM <= 4 && player.avgPts >= 5) return 1.2;
+  if (priceM <= 6 && player.avgPts >= 4.5) return 0.6;
+  return 0;
+}
+
+function schedulePressureSwing(player: SquadPlayer) {
+  const context = playerContextInfo(player);
+  if (context.schedulePressure === 'alta') {
+    return player.flag === 'risk' || player.status === 'doubtful' ? -1.5 : -0.4;
+  }
+  if (context.schedulePressure === 'baja') {
+    return 0.4;
+  }
+  return 0;
+}
+
+function trendSlopeSwing(player: SquadPlayer) {
+  const pts = player.lastFive.slice(0, 5);
+  if (pts.length < 3) return 0;
+  const n = pts.length;
+  const reversed = [...pts].reverse();
+  let sumX = 0, sumY = 0, sumXY = 0, sumX2 = 0;
+  for (let i = 0; i < n; i++) {
+    sumX += i; sumY += reversed[i]; sumXY += i * reversed[i]; sumX2 += i * i;
+  }
+  const slope = (n * sumXY - sumX * sumY) / (n * sumX2 - sumX * sumX);
+  if (slope >= 2.5) return 1.5;
+  if (slope >= 1.0) return 0.8;
+  if (slope <= -2.5) return -1.2;
+  if (slope <= -1.0) return -0.6;
+  return 0;
+}
+
+function positionalScarcitySwing(player: SquadPlayer, squad: SquadPlayer[]) {
+  const fitAtPos = squad.filter((p) => p.pos === player.pos && p.status !== 'injured' && p.status !== 'suspended');
+  const required = player.pos === 'PT' ? 1 : player.pos === 'DL' ? 1 : 2;
+  if (fitAtPos.length <= required) return 1.8;
+  if (fitAtPos.length <= required + 1) return 0.8;
+  return 0;
+}
+
+function teamStackSwing(player: SquadPlayer, squad: SquadPlayer[]) {
+  if (!player.fixture || player.fixture.difficulty >= 4) return 0;
+  const sameTeamStarters = squad.filter(
+    (p) => p.team === player.team && p.status !== 'injured' && p.status !== 'suspended' && p.name !== player.name
+  );
+  const stackCount = sameTeamStarters.length;
+  if (stackCount >= 3 && player.fixture.difficulty <= 2) return 1.0;
+  if (stackCount >= 2 && player.fixture.difficulty <= 2) return 0.5;
+  return 0;
+}
+
+function recencyWeightedSwing(player: SquadPlayer) {
+  const pts = player.lastFive.slice(0, 5);
+  if (pts.length === 0) return 0;
+  const weights = [0.35, 0.25, 0.20, 0.12, 0.08];
+  let weighted = 0, totalW = 0;
+  for (let i = 0; i < pts.length; i++) {
+    weighted += pts[i] * (weights[i] || 0.05);
+    totalW += weights[i] || 0.05;
+  }
+  const ema = weighted / totalW;
+  const delta = ema - player.avgPts;
+  if (delta >= 2) return 1.2;
+  if (delta >= 1) return 0.5;
+  if (delta <= -2) return -1.0;
+  if (delta <= -1) return -0.4;
+  return 0;
+}
+
+function positionRelativeSwing(player: SquadPlayer, squad: SquadPlayer[]) {
+  const peers = squad.filter((p) => p.pos === player.pos && p.status !== 'injured' && p.status !== 'suspended');
+  if (peers.length < 2) return 0;
+  const peerAvg = average(peers.map((p) => p.avgPts));
+  if (peerAvg <= 0) return 0;
+  const ratio = player.avgPts / peerAvg;
+  if (ratio >= 1.6) return 1.5;
+  if (ratio >= 1.3) return 0.7;
+  if (ratio <= 0.5) return -1.2;
+  if (ratio <= 0.7) return -0.5;
+  return 0;
+}
+
+function clutchSwing(player: SquadPlayer) {
+  const diff = player.fixture?.difficulty ?? 3;
+  if (diff <= 2) return 0;
+  const recentScores = player.lastFive.filter((v) => v > 0);
+  if (recentScores.length === 0) return 0;
+  const avgRecent = average(recentScores);
+  if (avgRecent >= 7 && diff >= 4) return 1.4;
+  if (avgRecent >= 5 && diff >= 4) return 0.6;
+  if (avgRecent <= 2 && diff >= 4) return -0.8;
+  return 0;
+}
+
+function fatigueSwing(player: SquadPlayer) {
+  const context = playerContextInfo(player);
+  const daysToMatch = context.daysToFixture;
+  const workload = context.workloadTier;
+  let swing = 0;
+  if (daysToMatch !== null && daysToMatch >= 5 && workload === 'muy_alta') {
+    swing += 0.6;
+  } else if (daysToMatch !== null && daysToMatch <= 2 && workload === 'muy_alta') {
+    swing -= 1.0;
+  } else if (daysToMatch !== null && daysToMatch <= 2 && workload === 'alta') {
+    swing -= 0.5;
+  }
+  if (context.seasonShare >= 0.9 && context.appearanceStreak >= 5) {
+    swing -= 0.4;
+  }
+  return swing;
+}
+
+function marginalValueSwing(player: SquadPlayer, squad: SquadPlayer[]) {
+  const peers = squad
+    .filter((p) => p.pos === player.pos && p.name !== player.name && p.status !== 'injured' && p.status !== 'suspended')
+    .sort((a, b) => b.avgPts - a.avgPts);
+  if (peers.length === 0) return 2.0;
+  const nextBest = peers[0];
+  const gap = player.avgPts - nextBest.avgPts;
+  if (gap >= 3) return 1.8;
+  if (gap >= 1.5) return 1.0;
+  if (gap >= 0.5) return 0.4;
+  if (gap <= -2) return -0.8;
+  return 0;
+}
+
+function fixtureTimingSwing(player: SquadPlayer) {
+  if (!player.fixture?.start) return 0;
+  const matchDate = new Date(player.fixture.start);
+  const day = matchDate.getDay();
+  if (day === 5) return 0.5;
+  if (day === 6 && matchDate.getHours() <= 16) return 0.3;
+  if (day === 1) return -0.3;
+  return 0;
+}
+
+function diversificationSwing(player: SquadPlayer, squad: SquadPlayer[]) {
+  const sameTeam = squad.filter(
+    (p) => p.team === player.team && p.status !== 'injured' && p.status !== 'suspended'
+  ).length;
+  if (sameTeam >= 5) return -1.5;
+  if (sameTeam >= 4) return -0.8;
+  return 0;
+}
+
+function cleanSheetSwing(player: SquadPlayer) {
+  if (player.pos !== 'PT' && player.pos !== 'DF') return 0;
+  const diff = player.fixture?.difficulty ?? 3;
+  const isHome = player.fixture?.isHome ?? false;
+  if (diff <= 1 && isHome) return 1.5;
+  if (diff <= 2 && isHome) return 0.8;
+  if (diff <= 2) return 0.4;
+  if (diff >= 5) return -0.6;
+  if (diff >= 4 && !isHome) return -0.4;
+  return 0;
+}
+
+function seasonPhaseSwing(player: SquadPlayer) {
+  const context = playerContextInfo(player);
+  const round = context.seasonRound;
+  if (round <= 0) return 0;
+  if (round >= 35) {
+    if (context.teamMotivation === 'baja') return -1.2;
+    if (context.teamMotivation === 'alta') return 0.8;
+    return -0.3;
+  }
+  if (round <= 5) {
+    return -0.3;
+  }
+  return 0;
+}
+
+function meanReversionSwing(player: SquadPlayer) {
+  const recent = recentForm(player);
+  const season = player.avgPts;
+  if (season <= 0) return 0;
+  const deviation = recent - season;
+  if (deviation >= 4) return -0.7;
+  if (deviation >= 2.5) return -0.3;
+  if (deviation <= -3) return 0.5;
+  if (deviation <= -2) return 0.3;
+  return 0;
+}
+
+const DERBY_PAIRS: Record<string, string[]> = {
+  'Real Madrid': ['Barcelona', 'Atletico'],
+  'Barcelona': ['Real Madrid', 'Espanyol'],
+  'Atletico': ['Real Madrid', 'Getafe'],
+  'Sevilla': ['Betis'],
+  'Betis': ['Sevilla'],
+  'Athletic': ['Real Sociedad'],
+  'Real Sociedad': ['Athletic'],
+  'Valencia': ['Villarreal', 'Levante'],
+  'Villarreal': ['Valencia'],
+  'Espanyol': ['Barcelona'],
+  'Getafe': ['Atletico', 'Rayo Vallecano', 'Leganes'],
+  'Rayo Vallecano': ['Getafe', 'Leganes'],
+  'Leganes': ['Getafe', 'Rayo Vallecano'],
+};
+
+function derbySwing(player: SquadPlayer) {
+  if (!player.fixture?.opponent) return 0;
+  const rivals = DERBY_PAIRS[player.team];
+  if (!rivals) return 0;
+  const opp = player.fixture.opponent;
+  const isDerby = rivals.some((r) => opp.toLowerCase().includes(r.toLowerCase()) || r.toLowerCase().includes(opp.toLowerCase()));
+  if (!isDerby) return 0;
+  if (player.pos === 'DF' || player.pos === 'PT') return -0.4;
+  if (player.pos === 'DL' && player.avgPts >= 5) return 0.5;
+  return 0.2;
+}
+
+// ──────────────────────────────────────────────────────────────────
+// DIM 33 – Depth Opportunity: Efecto Dominó por lesión del titular
+// ──────────────────────────────────────────────────────────────────
+function depthOpportunitySwing(player: SquadPlayer, allPlayers?: SquadPlayer[]) {
+  if (!allPlayers || allPlayers.length === 0) return 0;
+
+  // Compañeros del mismo equipo y misma posición
+  const teammates = allPlayers.filter(
+    (p) => p.team === player.team && p.pos === player.pos && p.name !== player.name
+  );
+
+  if (teammates.length === 0) return 0;
+
+  // Jugadores por encima en el depth chart (más puntos totales)
+  const aboveInDepth = teammates.filter((p) => p.totalPts > player.totalPts);
+
+  if (aboveInDepth.length === 0) {
+    // Este jugador YA es el top de su posición en su equipo → no necesita boost
+    return 0;
+  }
+
+  // Contar cuántos de los que están por encima están lesionados/sancionados
+  const injuredAbove = aboveInDepth.filter(
+    (p) => p.status === 'injured' || p.status === 'suspended'
+  );
+
+  if (injuredAbove.length === 0) return 0;
+
+  // Calcular la "calidad perdida" → cuanto mejor era el lesionado, más oportunidad
+  const avgInjuredPts = average(injuredAbove.map((p) => p.avgPts));
+  const bestInjuredPts = Math.max(...injuredAbove.map((p) => p.totalPts));
+
+  // El boost es proporcional a cuántos titulares hay fuera y su calidad
+  const coverageRatio = injuredAbove.length / aboveInDepth.length; // 1.0 = todos los de arriba lesionados
+  const qualityFactor = clamp(avgInjuredPts / 5, 0.5, 2.0); // Escalar por calidad del ausente
+
+  // Boost base: entre 1.5 y 4.0 puntos dependiendo de la situación
+  let boost = coverageRatio * qualityFactor * 2.5;
+
+  // Si TODOS los jugadores por encima están fuera, boost máximo (caso Gonzalo con Mbappé + Rodrygo out)
+  if (coverageRatio >= 1.0) {
+    boost += 1.5;
+  }
+
+  // Bonus extra si el jugador ha demostrado picos altos (sabe rendir cuando le dan minutos)
+  const maxRecent = player.lastFive.length > 0 ? Math.max(...player.lastFive) : 0;
+  if (maxRecent >= 8) {
+    boost += 0.8;
+  }
+
+  return clamp(boost, 0, 5.0);
+}
+
+// ──────────────────────────────────────────────────────────────────
+// DIM 34 – Peak Ratio: ratio pico/media para detectar suplentes explosivos
+// ──────────────────────────────────────────────────────────────────
+function peakRatioSwing(player: SquadPlayer) {
+  if (!player.lastFive || player.lastFive.length < 2) return 0;
+  if (player.avgPts <= 0) return 0;
+
+  const maxInFitness = Math.max(...player.lastFive);
+  const ratio = maxInFitness / player.avgPts;
+
+  // Un ratio alto (ej: pico 21, media 2.7 → ratio 7.8) indica un suplente que explota
+  // Un titular consistente tendría ratio ~1.5-2.0
+  if (ratio >= 5.0) return 1.8;  // Suplente mega-explosivo (caso Gonzalo: 21/2.7 = 7.8)
+  if (ratio >= 3.5) return 1.2;  // Suplente explosivo
+  if (ratio >= 2.5) return 0.5;  // Cierta explosividad
+  if (ratio <= 1.2 && player.gamesPlayed >= 15) return 0.3; // Titular ultra-consistente (bonus menor)
+  return 0;
+}
+
+// ──────────────────────────────────────────────────────────────────
+// DIM 35 – Starter Avg: estimar la media real "como titular"
+// ──────────────────────────────────────────────────────────────────
+function starterAvgSwing(player: SquadPlayer) {
+  if (!player.lastFive || player.lastFive.length < 3) return 0;
+  if (player.avgPts <= 0) return 0;
+
+  // Separar las puntuaciones en "partidos altos" (probable titular) y "partidos bajos" (probable suplente/cameo)
+  const scores = [...player.lastFive].filter((v) => v >= 0);
+  if (scores.length < 2) return 0;
+
+  const sorted = [...scores].sort((a, b) => b - a);
+  const highScores = sorted.filter((v) => v >= 4); // 4+ pts = probablemente jugó muchos minutos
+  const lowScores = sorted.filter((v) => v >= 0 && v <= 2); // 0-2 pts = probable cameo
+
+  // Si no hay mezcla clara de altos y bajos, no es un patrón de suplente
+  if (highScores.length === 0 || lowScores.length === 0) return 0;
+
+  // La "media como titular" usando solo los partidos altos
+  const starterAverage = average(highScores);
+  const gap = starterAverage - player.avgPts;
+
+  // Si la diferencia entre su media de titular y su media global es brutal, es una ganga oculta
+  if (gap >= 6) return 2.0;  // Media de titular 8.5+ pero media global 2.5 → GANGA TOTAL
+  if (gap >= 4) return 1.4;  // Diferencia significativa
+  if (gap >= 2) return 0.7;  // Diferencia notable
+  return 0;
 }
 
 function flagSwing(player: SquadPlayer) {
@@ -598,7 +1040,7 @@ function managedReturnStrategySwing(player: SquadPlayer, strategy: AnalysisStrat
   return swing;
 }
 
-function playerLineupScore(player: SquadPlayer, strategy: AnalysisStrategy = 'equilibrado') {
+function playerLineupScore(player: SquadPlayer, strategy: AnalysisStrategy = 'equilibrado', squad?: SquadPlayer[], allPlayers?: SquadPlayer[]) {
   if (player.status === 'injured' || player.status === 'suspended') {
     return -999;
   }
@@ -613,6 +1055,34 @@ function playerLineupScore(player: SquadPlayer, strategy: AnalysisStrategy = 'eq
   score += workloadSwing(player) * profile.lineup.workloadWeight;
   score += liveSignalSwing(player) * profile.lineup.liveWeight;
   score += managedReturnStrategySwing(player, strategy);
+  score += bounceBackSwing(player);
+  score += momentumSwing(player);
+  score += motivationSwing(player);
+  score += consistencySwing(player);
+  score += zeroRateSwing(player);
+  score += ceilingSwing(player, strategy);
+  score += priceExpectationSwing(player);
+  score += schedulePressureSwing(player);
+  score += trendSlopeSwing(player);
+  score += recencyWeightedSwing(player);
+  score += clutchSwing(player);
+  score += fatigueSwing(player);
+  score += fixtureTimingSwing(player);
+  score += cleanSheetSwing(player);
+  score += seasonPhaseSwing(player);
+  score += meanReversionSwing(player);
+  score += derbySwing(player);
+  // Nuevas dimensiones: Radar de Gangas
+  score += depthOpportunitySwing(player, allPlayers || squad);
+  score += peakRatioSwing(player);
+  score += starterAvgSwing(player);
+  if (squad) {
+    score += positionalScarcitySwing(player, squad);
+    score += teamStackSwing(player, squad);
+    score += positionRelativeSwing(player, squad);
+    score += marginalValueSwing(player, squad);
+    score += diversificationSwing(player, squad);
+  }
 
   if (player.status === 'doubtful') {
     score -= profile.lineup.doubtfulPenalty;
@@ -621,7 +1091,7 @@ function playerLineupScore(player: SquadPlayer, strategy: AnalysisStrategy = 'eq
   return score;
 }
 
-function playerScoreBreakdown(player: SquadPlayer, strategy: AnalysisStrategy = 'equilibrado') {
+function playerScoreBreakdown(player: SquadPlayer, strategy: AnalysisStrategy = 'equilibrado', squad?: SquadPlayer[], allPlayers?: SquadPlayer[]) {
   const profile = getStrategyProfile(strategy);
   const reliable = reliableAverage(player) * profile.lineup.reliableWeight;
   const recent = recentForm(player) * profile.lineup.recentWeight;
@@ -632,10 +1102,35 @@ function playerScoreBreakdown(player: SquadPlayer, strategy: AnalysisStrategy = 
   const workload = workloadSwing(player) * profile.lineup.workloadWeight;
   const live = liveSignalSwing(player) * profile.lineup.liveWeight;
   const managed = managedReturnStrategySwing(player, strategy);
+  const bounceBack = bounceBackSwing(player);
+  const momentum = momentumSwing(player);
+  const motivation = motivationSwing(player);
+  const consistency = consistencySwing(player);
+  const zeroRate = zeroRateSwing(player);
+  const ceiling = ceilingSwing(player, strategy);
+  const priceExp = priceExpectationSwing(player);
+  const schedule = schedulePressureSwing(player);
+  const trendSlope = trendSlopeSwing(player);
+  const recencyW = recencyWeightedSwing(player);
+  const scarcity = squad ? positionalScarcitySwing(player, squad) : 0;
+  const stack = squad ? teamStackSwing(player, squad) : 0;
+  const posRelative = squad ? positionRelativeSwing(player, squad) : 0;
+  const clutch = clutchSwing(player);
+  const fatigue = fatigueSwing(player);
+  const marginal = squad ? marginalValueSwing(player, squad) : 0;
+  const timing = fixtureTimingSwing(player);
+  const diversification = squad ? diversificationSwing(player, squad) : 0;
+  const cleanSheet = cleanSheetSwing(player);
+  const seasonPhase = seasonPhaseSwing(player);
+  const meanReversion = meanReversionSwing(player);
+  const derby = derbySwing(player);
+  const depthOpp = depthOpportunitySwing(player, allPlayers || squad);
+  const peakR = peakRatioSwing(player);
+  const starterA = starterAvgSwing(player);
   const doubtful = player.status === 'doubtful' ? -profile.lineup.doubtfulPenalty : 0;
 
   return {
-    total: reliable + recent + fixture + flags + reliability + availability + workload + live + managed + doubtful,
+    total: reliable + recent + fixture + flags + reliability + availability + workload + live + managed + bounceBack + momentum + motivation + consistency + zeroRate + ceiling + priceExp + schedule + trendSlope + recencyW + scarcity + stack + posRelative + clutch + fatigue + marginal + timing + diversification + cleanSheet + seasonPhase + meanReversion + derby + depthOpp + peakR + starterA + doubtful,
     reliable,
     recent,
     fixture,
@@ -645,6 +1140,31 @@ function playerScoreBreakdown(player: SquadPlayer, strategy: AnalysisStrategy = 
     workload,
     live,
     managed,
+    bounceBack,
+    momentum,
+    motivation,
+    consistency,
+    zeroRate,
+    ceiling,
+    priceExp,
+    schedule,
+    trendSlope,
+    recencyW,
+    scarcity,
+    stack,
+    posRelative,
+    clutch,
+    fatigue,
+    marginal,
+    timing,
+    diversification,
+    cleanSheet,
+    seasonPhase,
+    meanReversion,
+    derby,
+    depthOpportunity: depthOpp,
+    peakRatio: peakR,
+    starterAvg: starterA,
   };
 }
 
@@ -810,9 +1330,15 @@ function baseProfileReason(player: SquadPlayer) {
   return parts.slice(0, 5).join(', ');
 }
 
-function captainScore(player: SquadPlayer, strategy: AnalysisStrategy = 'equilibrado') {
+function captainScore(player: SquadPlayer, strategy: AnalysisStrategy = 'equilibrado', squad?: SquadPlayer[], allPlayers?: SquadPlayer[]) {
+  const context = playerContextInfo(player);
+  
+  if (player.status !== 'fit' || player.flag === 'risk' || player.flag === 'avoid' || context.estimatedStartConfidence < 85) {
+    return -999;
+  }
+
   const profile = getStrategyProfile(strategy);
-  let score = playerLineupScore(player, strategy) + reliableAverage(player) * profile.captain.reliableWeight;
+  let score = playerLineupScore(player, strategy, squad, allPlayers) + reliableAverage(player) * profile.captain.reliableWeight;
   const comeback = managedReturnProfile(player);
 
   if (player.flag === 'boost') {
@@ -834,10 +1360,10 @@ function captainScore(player: SquadPlayer, strategy: AnalysisStrategy = 'equilib
   return score;
 }
 
-function orderPlayersForLineup(squad: SquadPlayer[], strategy: AnalysisStrategy = 'equilibrado') {
+function orderPlayersForLineup(squad: SquadPlayer[], strategy: AnalysisStrategy = 'equilibrado', allPlayers?: SquadPlayer[]) {
   return [...squad]
     .filter((player) => player.status !== 'injured' && player.status !== 'suspended')
-    .sort((a, b) => playerLineupScore(b, strategy) - playerLineupScore(a, strategy));
+    .sort((a, b) => playerLineupScore(b, strategy, squad, allPlayers) - playerLineupScore(a, strategy, squad, allPlayers));
 }
 
 type FormationShape = {
@@ -880,12 +1406,12 @@ function buildFormationReason(best: FormationCandidate, alt: FormationCandidate 
   return `Sale ${best.formacion} porque supera al ${alt.formacion} en suma esperada de titulares.`;
 }
 
-function buildFallbackLineup(squad: SquadPlayer[], strategy: AnalysisStrategy = 'equilibrado') {
-  const ordered = orderPlayersForLineup(squad, strategy);
+function buildFallbackLineup(squad: SquadPlayer[], strategy: AnalysisStrategy = 'equilibrado', allPlayers?: SquadPlayer[]) {
+  const ordered = orderPlayersForLineup(squad, strategy, allPlayers);
   const sortedByPos = (pos: string) =>
     ordered
       .filter((player) => player.pos === pos)
-      .sort((a, b) => playerLineupScore(b, strategy) - playerLineupScore(a, strategy));
+      .sort((a, b) => playerLineupScore(b, strategy, squad, allPlayers) - playerLineupScore(a, strategy, squad, allPlayers));
 
   const pt = sortedByPos('PT')[0] || ordered[0];
   const defenders = sortedByPos('DF');
@@ -905,7 +1431,7 @@ function buildFallbackLineup(squad: SquadPlayer[], strategy: AnalysisStrategy = 
     ].filter(Boolean) as SquadPlayer[];
 
     const score =
-      oncePlayers.reduce((sum, player) => sum + playerLineupScore(player, strategy), 0) +
+      oncePlayers.reduce((sum, player) => sum + playerLineupScore(player, strategy, squad, allPlayers), 0) +
       shape.defs * profile.formationBias.defense +
       shape.mids * profile.formationBias.midfield +
       shape.forwards * profile.formationBias.attack;
@@ -936,11 +1462,11 @@ function buildFallbackLineup(squad: SquadPlayer[], strategy: AnalysisStrategy = 
   const onceNames = oncePlayers.map((player) => player.name);
   const benchPlayers = ordered.filter((player) => !onceNames.includes(player.name)).slice(0, 4);
   const captain =
-    [...oncePlayers].sort((a, b) => captainScore(b, strategy) - captainScore(a, strategy))[0] || oncePlayers[0];
+    [...oncePlayers].sort((a, b) => captainScore(b, strategy, squad, allPlayers) - captainScore(a, strategy, squad, allPlayers))[0] || oncePlayers[0];
   const vicecaptain =
     [...oncePlayers]
       .filter((player) => player.name !== captain?.name)
-      .sort((a, b) => captainScore(b, strategy) - captainScore(a, strategy))[0] || oncePlayers[1];
+      .sort((a, b) => captainScore(b, strategy, squad, allPlayers) - captainScore(a, strategy, squad, allPlayers))[0] || oncePlayers[1];
 
   return {
     formacion: selected.formacion,
@@ -952,18 +1478,44 @@ function buildFallbackLineup(squad: SquadPlayer[], strategy: AnalysisStrategy = 
   };
 }
 
-function estimateProjectedPoints(starters: SquadPlayer[], strategy: AnalysisStrategy = 'equilibrado') {
+function estimateProjectedPoints(starters: SquadPlayer[], strategy: AnalysisStrategy = 'equilibrado', captain?: SquadPlayer, squad?: SquadPlayer[], allPlayers?: SquadPlayer[]) {
   const profile = getStrategyProfile(strategy);
-  return Math.round(
-    starters.reduce((sum, player) => {
-      const base = player.avgPts || 0;
-      const swing =
-        fixtureSwing(player) * profile.projection.fixtureWeight +
-        flagSwing(player) * profile.projection.flagWeight +
-        managedReturnStrategySwing(player, strategy) * 0.45;
-      return sum + Math.max(0.5, base + swing);
-    }, 0)
-  );
+  const basePoints = starters.reduce((sum, player) => {
+    // Si la IA sabe que es titular por baja ajena o rinde brutal como titular, ajustamos su suelo
+    const depthBoost = depthOpportunitySwing(player, allPlayers || squad);
+    const starterAvg = starterAvgSwing(player);
+    let base = player.avgPts || 0;
+    
+    if (depthBoost > 0 || starterAvg > 0) {
+      // Como mínimo, un titular competente suele sacar 4 puntos
+      base = Math.max(base, starterAvg > 0 ? (player.avgPts || 0) + starterAvg : 4.0);
+    }
+    
+    const swing =
+      fixtureSwing(player) * profile.projection.fixtureWeight +
+      flagSwing(player) * profile.projection.flagWeight +
+      managedReturnStrategySwing(player, strategy) * 0.45;
+      
+    return sum + Math.max(0.5, base + swing);
+  }, 0);
+
+  // El capitán suma el doble, así que le sumamos sus puntos proyectados una vez más
+  let captainBonus = 0;
+  if (captain) {
+    const depthBoost = depthOpportunitySwing(captain, allPlayers || squad);
+    const starterAvg = starterAvgSwing(captain);
+    let capBase = captain.avgPts || 0;
+    if (depthBoost > 0 || starterAvg > 0) {
+      capBase = Math.max(capBase, starterAvg > 0 ? (captain.avgPts || 0) + starterAvg : 4.0);
+    }
+    const capSwing =
+      fixtureSwing(captain) * profile.projection.fixtureWeight +
+      flagSwing(captain) * profile.projection.flagWeight +
+      managedReturnStrategySwing(captain, strategy) * 0.45;
+    captainBonus = Math.max(0.5, capBase + capSwing);
+  }
+
+  return Math.round(basePoints + captainBonus);
 }
 
 function confidenceFromSquad(squad: SquadPlayer[], once: string[], strategy: AnalysisStrategy = 'equilibrado') {
@@ -1005,7 +1557,8 @@ function actionPriorityFromConfidence(confidence: number): 'alta' | 'media' | 'b
 function buildActions(
   result: AnalysisResult,
   squad: SquadPlayer[],
-  strategy: AnalysisStrategy = 'equilibrado'
+  strategy: AnalysisStrategy = 'equilibrado',
+  allPlayers?: SquadPlayer[]
 ): AnalysisAction[] {
   const profile = getStrategyProfile(strategy);
   const starters = (result.once || []).map((name) => findPlayer(squad, name)).filter(Boolean) as SquadPlayer[];
@@ -1018,22 +1571,22 @@ function buildActions(
     .filter((player) => player.fixture)
     .sort(
       (a, b) =>
-        a.fixture!.difficulty - b.fixture!.difficulty || playerLineupScore(b, strategy) - playerLineupScore(a, strategy)
+        a.fixture!.difficulty - b.fixture!.difficulty || playerLineupScore(b, strategy, squad, allPlayers) - playerLineupScore(a, strategy, squad, allPlayers)
     )[0];
   const benchUpgrade = bench
     .filter((player) => player.fixture)
-    .sort((a, b) => playerLineupScore(b, strategy) - playerLineupScore(a, strategy))[0];
+    .sort((a, b) => playerLineupScore(b, strategy, squad, allPlayers) - playerLineupScore(a, strategy, squad, allPlayers))[0];
   const confidence = result.resumen?.confianza_general || confidenceFromSquad(squad, result.once || [], strategy);
   const bestBenchMid = bench
     .filter((player) => player.pos === 'MC')
-    .sort((a, b) => playerLineupScore(b, strategy) - playerLineupScore(a, strategy))[0];
+    .sort((a, b) => playerLineupScore(b, strategy, squad, allPlayers) - playerLineupScore(a, strategy, squad, allPlayers))[0];
   const weakestStarterDef = starters
     .filter((player) => player.pos === 'DF')
-    .sort((a, b) => playerLineupScore(a, strategy) - playerLineupScore(b, strategy))[0];
+    .sort((a, b) => playerLineupScore(a, strategy, squad, allPlayers) - playerLineupScore(b, strategy, squad, allPlayers))[0];
   const formationHint =
     bestBenchMid &&
       weakestStarterDef &&
-      playerLineupScore(bestBenchMid, strategy) > playerLineupScore(weakestStarterDef, strategy)
+      playerLineupScore(bestBenchMid, strategy, squad, allPlayers) > playerLineupScore(weakestStarterDef, strategy, squad, allPlayers)
       ? ` El cuarto medio ${bestBenchMid.name} aprieta mas que tu defensa mas floja (${weakestStarterDef.name}), asi que una variante tipo 3-4-3 queda muy abierta.`
       : '';
 
@@ -1657,29 +2210,19 @@ function uniqueKnownNames(value: unknown, squad: SquadPlayer[], limit: number, e
   return result;
 }
 
-function finalizeAnalysis(raw: unknown, squad: SquadPlayer[], context: AnalysisContext): AnalysisResult {
+function finalizeAnalysis(raw: unknown, squad: SquadPlayer[], context: AnalysisContext, allPlayers?: SquadPlayer[]): AnalysisResult {
   const strategy = resolveStrategy(context.strategy);
   const profile = getStrategyProfile(strategy);
-  const fallback = buildFallbackLineup(squad, strategy);
+  const fallback = buildFallbackLineup(squad, strategy, allPlayers);
   const fallbackOnce = fallback.oncePlayers.map((player) => player.name);
   const fallbackBench = fallback.benchPlayers.map((player) => player.name);
   const row = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
 
-  const once = uniqueKnownNames(row.once, squad, 11);
-  const finalOnce = [...once, ...fallbackOnce.filter((name) => !once.includes(name))].slice(0, 11);
-  const bench = uniqueKnownNames(row.banquillo, squad, 4, finalOnce);
-  const finalBench = [...bench, ...fallbackBench.filter((name) => !finalOnce.includes(name) && !bench.includes(name))].slice(0, 4);
+  const finalOnce = fallbackOnce.slice(0, 11);
+  const finalBench = fallbackBench.slice(0, 4);
 
-  const captainCandidate =
-    typeof row.capitan === 'string' && finalOnce.includes(row.capitan) ? row.capitan : fallback.captain;
-  const viceCandidate =
-    typeof row.vicecapitan === 'string' &&
-      finalOnce.includes(row.vicecapitan) &&
-      row.vicecapitan !== captainCandidate
-      ? row.vicecapitan
-      : fallback.vicecaptain !== captainCandidate
-        ? fallback.vicecaptain
-        : finalOnce.find((name) => name !== captainCandidate) || '';
+  const captainCandidate = fallback.captain;
+  const viceCandidate = fallback.vicecaptain !== captainCandidate ? fallback.vicecaptain : finalOnce.find((name) => name !== captainCandidate) || '';
 
   const starters = finalOnce.map((name) => findPlayer(squad, name)).filter(Boolean) as SquadPlayer[];
   const confidence = clamp(
@@ -1735,202 +2278,231 @@ function finalizeAnalysis(raw: unknown, squad: SquadPlayer[], context: AnalysisC
   return base;
 }
 
-export async function analyzeSquad(squad: SquadPlayer[], context: AnalysisContext): Promise<AnalysisResult> {
+export async function analyzeSquad(squad: SquadPlayer[], context: AnalysisContext, allPlayers?: SquadPlayer[]): Promise<AnalysisResult> {
   const strategy = resolveStrategy(context.strategy);
   const strategyProfile = getStrategyProfile(strategy);
-  const fallback = buildFallbackLineup(squad, strategy);
+  const fallback = buildFallbackLineup(squad, strategy, allPlayers);
   const onceNames = fallback.oncePlayers.map((player) => player.name);
   const starters = fallback.oncePlayers;
   const confidence = confidenceFromSquad(squad, onceNames, strategy);
   const jornadaLabel = context.jornada || context.autoRound || 'la proxima jornada';
 
-  if (DEMO_MODE) {
-    const toughPlayers = starters
-      .filter((player) => (player.fixture?.difficulty ?? 3) >= 4)
-      .map((player) => `${player.name} (${fixtureTag(player.fixture)})`);
-    const riskAlerts = squad
-      .filter((player) => player.status === 'injured' || player.status === 'suspended')
-      .map((player) => `${player.name} queda fuera por baja confirmada.`);
+  const toughPlayers = starters
+    .filter((player) => (player.fixture?.difficulty ?? 3) >= 4)
+    .map((player) => `${player.name} (${fixtureTag(player.fixture)})`);
+  const riskAlerts = squad
+    .filter((player) => player.status === 'injured' || player.status === 'suspended')
+    .map((player) => `${player.name} queda fuera por baja confirmada.`);
+  const boostPlayers = starters
+    .filter((player) => player.flag === 'boost')
+    .map((player) => player.name);
+  const bounceBackPlayers = starters
+    .filter((player) => bounceBackSwing(player) > 0)
+    .map((player) => `${player.name} viene de un rosco y rebota con cruce favorable.`);
+  const momentumPlayers = starters
+    .filter((player) => momentumSwing(player) > 0)
+    .map((player) => `${player.name} lleva una racha de fuego en las ultimas jornadas.`);
 
-    return finalizeAnalysis(
-      {
-        formacion: fallback.formacion,
-        once: onceNames,
-        capitan: fallback.captain,
-        vicecapitan: fallback.vicecaptain,
-        banquillo: fallback.benchPlayers.map((player) => player.name),
-        fichajes: [
-          {
-            vender: fallback.benchPlayers[0]?.name || 'Suplente',
-            comprar: 'Kubo',
-            posicion: 'DL',
-            precio_estimado: '12M',
-            razon: 'Encaja como acelerador de techo para jornadas abiertas y mejora el perfil diferencial arriba.',
-          },
-          {
-            vender: fallback.benchPlayers[1]?.name || 'Fondo de armario',
-            comprar: 'Alex Baena',
-            posicion: 'MC',
-            precio_estimado: '9M',
-            razon: 'Te sube suelo, continuidad y lectura de partido sin romper la estructura del once.',
-          },
-        ],
-        razonamiento: `Modo demo. El once trabaja con enfoque ${strategyProfile.label.toLowerCase()}: ${strategyProfile.summary}. ${fallback.formationReason} ${fallback.captain} queda como referencia porque combina mejor techo, forma y cruce individual en ${jornadaLabel}.`,
-        alertas: [
-          'Modo demo activo. Conecta tu API key para obtener decisiones alimentadas por IA y explicaciones mas finas.',
-          ...riskAlerts,
-          ...(toughPlayers.length > 0 ? [`Partidos exigentes detectados: ${toughPlayers.slice(0, 3).join(', ')}.`] : []),
-        ],
-        puntuacion_estimada: estimateProjectedPoints(starters, strategy),
-        resumen: {
-          titular: 'Que hacer hoy',
-          plan: `Asegura el bloque titular con modo ${strategyProfile.label.toLowerCase()}, usa a ${fallback.captain} como ventaja principal y deja que cada fixture pese jugador a jugador. ${fallback.formationReason}`,
-          confianza_general: confidence,
-        },
-      },
-      squad,
-      context
-    );
+  const weakestStarter = [...starters].sort((a, b) => playerLineupScore(a, strategy, squad, allPlayers) - playerLineupScore(b, strategy, squad, allPlayers))[0];
+  const bestBench = fallback.benchPlayers[0];
+
+  const fichajes: { vender: string; comprar: string; posicion: string; precio_estimado: string; razon: string }[] = [];
+  if (weakestStarter && bestBench) {
+    const gap = playerLineupScore(bestBench, strategy, squad, allPlayers) - playerLineupScore(weakestStarter, strategy, squad, allPlayers);
+    if (gap > -1) {
+      fichajes.push({
+        vender: weakestStarter.name,
+        comprar: 'Jugador de mercado con mejor perfil',
+        posicion: weakestStarter.pos,
+        precio_estimado: `${Math.round(weakestStarter.price / 1e6)}M`,
+        razon: `${weakestStarter.name} es el titular mas justo del once (score ${playerLineupScore(weakestStarter, strategy, squad, allPlayers).toFixed(1)}). Busca una mejora en ${weakestStarter.pos} con mejor cruce o forma.`,
+      });
+    }
+  }
+  if (fallback.benchPlayers.length >= 2) {
+    const expendable = fallback.benchPlayers[fallback.benchPlayers.length - 1];
+    fichajes.push({
+      vender: expendable.name,
+      comprar: 'Diferencial de mercado',
+      posicion: expendable.pos,
+      precio_estimado: `${Math.round(expendable.price / 1e6)}M`,
+      razon: `${expendable.name} no entra en rotacion y su hueco puede reciclarse por un perfil con mas techo.`,
+    });
   }
 
-  const flagDesc = (flag?: string) =>
-    (
-      {
-        boost: 'en racha esta semana (priorizar)',
-        avoid: 'duda o riesgo claro (banquillo o fuera salvo motivo fuerte)',
-        risk: 'riesgo alto de rotacion o suplencia (vigilar hasta el cierre)',
-        return: 'vuelve de lesion y puede dar valor si confirma minutos',
-        normal: 'sin contexto especial',
-      } as Record<string, string>
-    )[flag || 'normal'] || 'sin contexto especial';
+  const alerts = [
+    ...riskAlerts,
+    ...(toughPlayers.length > 0 ? [`Partidos exigentes: ${toughPlayers.slice(0, 3).join(', ')}.`] : []),
+    ...(boostPlayers.length > 0 ? [`En racha: ${boostPlayers.join(', ')}.`] : []),
+    ...bounceBackPlayers.slice(0, 2),
+    ...momentumPlayers.slice(0, 2),
+  ];
 
-  const squadInfo = squad.map((player) => ({
-    lectura_gratis: {
-      confianza_salida: playerContextInfo(player).estimatedStartConfidence,
-      minutos_estimados: `${playerContextInfo(player).estimatedMinutesMin}-${playerContextInfo(player).estimatedMinutesMax}`,
-      presencia_temporada: `${Math.round(playerContextInfo(player).seasonShare * 100)}%`,
-      apariciones_recientes: playerContextInfo(player).recentAppearances,
-      blanco_reciente: playerContextInfo(player).recentBlankStreak,
-      carga: playerContextInfo(player).workloadTier,
-      partido_en_dias: playerContextInfo(player).daysToFixture,
-      senal_viva: player.live
-        ? {
-          flag: player.live.flag,
-          confianza: player.live.confidence,
-          fuentes: player.live.sourceCount,
-          hace_minutos: player.live.freshnessMinutes,
-          resumen: player.live.summary,
-        }
-        : null,
+  const debugScores = squad
+    .filter((p) => p.status !== 'injured' && p.status !== 'suspended')
+    .map((p) => {
+      const bd = playerScoreBreakdown(p, strategy, squad);
+      const role = onceNames.includes(p.name) ? 'starter' as const
+        : fallback.benchPlayers.some((b) => b.name === p.name) ? 'bench' as const
+        : 'out' as const;
+      return {
+        name: p.name, pos: p.pos, total: Math.round(bd.total * 100) / 100,
+        reliable: Math.round(bd.reliable * 100) / 100,
+        recent: Math.round(bd.recent * 100) / 100,
+        fixture: Math.round(bd.fixture * 100) / 100,
+        flags: Math.round(bd.flags * 100) / 100,
+        reliability: Math.round(bd.reliability * 100) / 100,
+        availability: Math.round(bd.availability * 100) / 100,
+        workload: Math.round(bd.workload * 100) / 100,
+        live: Math.round(bd.live * 100) / 100,
+        managed: Math.round(bd.managed * 100) / 100,
+        bounceBack: Math.round(bd.bounceBack * 100) / 100,
+        momentum: Math.round(bd.momentum * 100) / 100,
+        motivation: Math.round(bd.motivation * 100) / 100,
+        consistency: Math.round(bd.consistency * 100) / 100,
+        zeroRate: Math.round(bd.zeroRate * 100) / 100,
+        ceiling: Math.round(bd.ceiling * 100) / 100,
+        priceExp: Math.round(bd.priceExp * 100) / 100,
+        schedule: Math.round(bd.schedule * 100) / 100,
+        trendSlope: Math.round(bd.trendSlope * 100) / 100,
+        recencyW: Math.round(bd.recencyW * 100) / 100,
+        scarcity: Math.round(bd.scarcity * 100) / 100,
+        stack: Math.round(bd.stack * 100) / 100,
+        posRelative: Math.round(bd.posRelative * 100) / 100,
+        clutch: Math.round(bd.clutch * 100) / 100,
+        fatigue: Math.round(bd.fatigue * 100) / 100,
+        marginal: Math.round(bd.marginal * 100) / 100,
+        timing: Math.round(bd.timing * 100) / 100,
+        diversification: Math.round(bd.diversification * 100) / 100,
+        cleanSheet: Math.round(bd.cleanSheet * 100) / 100,
+        seasonPhase: Math.round(bd.seasonPhase * 100) / 100,
+        meanReversion: Math.round(bd.meanReversion * 100) / 100,
+        derby: Math.round(bd.derby * 100) / 100,
+        depthOpportunity: Math.round(bd.depthOpportunity * 100) / 100,
+        peakRatio: Math.round(bd.peakRatio * 100) / 100,
+        starterAvg: Math.round(bd.starterAvg * 100) / 100,
+        status: p.status, lastFive: p.lastFive, role,
+      };
+    })
+    .sort((a, b) => b.total - a.total);
+
+  const result = finalizeAnalysis(
+    {
+      formacion: fallback.formacion,
+      once: onceNames,
+      capitan: fallback.captain,
+      vicecapitan: fallback.vicecaptain,
+      banquillo: fallback.benchPlayers.map((player) => player.name),
+      fichajes,
+      razonamiento: `El motor ha construido un once con enfoque ${strategyProfile.label.toLowerCase()}: ${strategyProfile.summary}. ${fallback.formationReason} ${fallback.captain} queda como capitan porque combina mejor techo, forma y cruce individual en ${jornadaLabel}. Se han evaluado 32 dimensiones por jugador (incluyendo DFS pro-metrics como regresion a la media, clean sheets, y factor derbi).`,
+      alertas: alerts,
+      puntuacion_estimada: estimateProjectedPoints(starters, strategy, fallback.oncePlayers.find(p => p.name === fallback.captain), squad, allPlayers),
+      resumen: {
+        titular: 'Que hacer hoy',
+        plan: `Asegura el bloque titular con modo ${strategyProfile.label.toLowerCase()}, usa a ${fallback.captain} como ventaja principal y deja que cada fixture pese jugador a jugador. ${fallback.formationReason}`,
+        confianza_general: confidence,
+      },
     },
-    perfil_minutos: managedReturnProfile(player)?.likelyManagedReturn
-      ? {
-        tipo: 'vuelta_con_minutos_gestionados',
-        apariciones_recientes: currentAppearanceStreak(player),
-        media_reciente: Number(managedReturnProfile(player)?.recentAverage.toFixed(1) || 0),
-      }
-      : null,
-    nombre: player.name,
-    posicion: player.pos,
-    precio_millones: `${(player.price / 1e6).toFixed(1)}M`,
-    media_puntos: player.avgPts,
-    puntos_totales: player.totalPts,
-    partidos_jugados: player.gamesPlayed,
-    estado: player.status,
-    equipo: player.team,
-    ultimas_5_jornadas: player.lastFive,
-    contexto_usuario: flagDesc(player.flag),
-    proximo_partido: player.fixture
-      ? {
-        jornada: player.fixture.round || jornadaLabel,
-        rival: player.fixture.opponent,
-        condicion: player.fixture.isHome ? 'casa' : 'fuera',
-        dificultad: player.fixture.difficulty,
-      }
-      : null,
-  }));
+    squad,
+    context,
+    allPlayers
+  );
 
-  const prompt = `Analiza esta plantilla de fantasy LaLiga y actua como un copiloto premium que no se limita a dar un once: debe decir que hacer hoy.
+  result.debugScores = debugScores;
+  return result;
+}
 
-PLANTILLA:
-${JSON.stringify(squadInfo, null, 2)}
+export async function analyzeGlobalPlayers(allPlayers: SquadPlayer[], context: AnalysisContext): Promise<AnalysisResult> {
+  const strategy = resolveStrategy(context.strategy);
+  
+  // 1. Initial base score - pasamos allPlayers para que el Depth Chart detecte oportunidades por lesiones
+  const baseRanked = [...allPlayers]
+    .filter((p) => p.status !== 'injured' && p.status !== 'suspended')
+    .sort((a, b) => playerLineupScore(b, strategy, undefined, allPlayers) - playerLineupScore(a, strategy, undefined, allPlayers));
 
-CONTEXTO GLOBAL:
-- Jornada detectada: ${jornadaLabel}
-- Estrategia pedida: ${strategyProfile.label}. ${strategyProfile.prompt}
-- Cada jugador puede tener su propio rival y su propia condicion casa/fuera en el campo "proximo_partido".
-- Si falta fixture en algun jugador, no inventes datos; apoya tu decision en media, forma y riesgo.
+  // 2. Select top por posiciones para formar un "mock squad" élite
+  const pt = baseRanked.filter((p) => p.pos === 'PT').slice(0, 5);
+  const df = baseRanked.filter((p) => p.pos === 'DF').slice(0, 15);
+  const mc = baseRanked.filter((p) => p.pos === 'MC').slice(0, 15);
+  const dl = baseRanked.filter((p) => p.pos === 'DL').slice(0, 15);
+  const topSet = new Set([...pt, ...df, ...mc, ...dl].map((p) => p.name));
 
-REGLAS CLAVE:
-1. Jugadores con estado "injured" o "suspended" no pueden entrar.
-2. Jugadores con flag "boost" deben recibir un trato agresivo.
-3. Jugadores con flag "risk" o "avoid" deben caer del once salvo motivo muy fuerte.
-4. Un jugador que vuelve de lesion puede ser util si su calidad justifica el riesgo.
-5. El resultado debe estar orientado a decisiones concretas, no a texto editorial.
-6. El capitan dobla puntos: elige al mas diferencial de esta jornada.
-7. Quiero 11 titulares exactos y 4 suplentes ordenados.
-8. Usa el rival, la dificultad y casa/fuera de cada jugador; no trates a toda la plantilla como si tuviera el mismo partido.
-9. Si dos jugadores tienen nivel parecido, prioriza el que llega con mejor cruce y menos riesgo.
-10. Usa la "lectura_gratis" para medir continuidad, confianza de salida, ventana de minutos, carga y senales vivas antes de sentar o meter a alguien.
-10. Penaliza jugadores con muy pocos partidos jugados o con ultimas 5 jornadas en cero si parecen suplentes estructurales.
-11. Distingue entre "vuelve" y "vuelve con minutos gestionados": un jugador top recien recuperado puede ser util por techo, pero no lo vendas como fijo ni como capitan hasta ver continuidad real.
-12. Elige la mejor formacion para esta plantilla. No asumas 4-3-3 si 3-4-3, 3-5-2, 4-4-2 o 4-5-1 maximizan mas puntos esperados.
+  // 2b. Radar de Gangas: buscar jugadores con alta oportunidad por lesiones que el top-15 habría ignorado
+  const depthGems = baseRanked
+    .filter((p) => !topSet.has(p.name) && depthOpportunitySwing(p, allPlayers) >= 1.5)
+    .slice(0, 10);
 
-Responde SOLO con JSON:
-{
-  "formacion": "3-4-3",
-  "once": ["Nombre1","Nombre2","Nombre3","Nombre4","Nombre5","Nombre6","Nombre7","Nombre8","Nombre9","Nombre10","Nombre11"],
-  "capitan": "Nombre",
-  "vicecapitan": "Nombre",
-  "banquillo": ["N1","N2","N3","N4"],
-  "fichajes": [
-    {"vender":"Nombre actual","comprar":"Jugador recomendado","posicion":"MC","precio_estimado":"5M","razon":"Explicacion concreta"},
-    {"vender":"Nombre actual","comprar":"Jugador recomendado","posicion":"DL","precio_estimado":"8M","razon":"Explicacion concreta"}
-  ],
-  "razonamiento": "Explicacion de 3-4 frases sobre el plan de la jornada",
-  "alertas": ["Alerta concreta sobre lesion, rotacion o contexto"],
-  "puntuacion_estimada": 68,
-  "resumen": {
-    "titular": "Que hacer hoy",
-    "plan": "Resumen ejecutivo con la idea principal de la jornada y el enfoque recomendado.",
-    "confianza_general": 79
-  },
-  "acciones_hoy": [
-    {
-      "tipo": "alineacion",
-      "titulo": "Accion concreta",
-      "detalle": "Que deberia hacer el usuario exactamente",
-      "impacto": "Impacto esperado en puntos o riesgo",
-      "confianza": 82,
-      "prioridad": "alta"
-    }
-  ],
-  "radar": [
-    {
-      "label": "Confianza del once",
-      "score": 81,
-      "note": "Lectura breve y accionable"
-    },
-    {
-      "label": "Pulso de calendario",
-      "score": 73,
-      "note": "Lectura breve y accionable"
-    }
-  ],
-  "decisiones_jugadores": [
-    {
-      "nombre": "Jugador",
-      "decision": "Titular fijo",
-      "confianza": 84,
-      "motivo": "Explicacion breve"
-    }
-  ]
-}`;
+  const mockSquad = [...pt, ...df, ...mc, ...dl, ...depthGems];
 
-  const text = await askClaude(prompt);
-  const clean = text.replace(/```json|```/g, '').trim();
-  const parsed = JSON.parse(clean);
-  return finalizeAnalysis(parsed, squad, context);
+  // 3. Now we use the normal analysis pipeline on this mock squad
+  const result = await analyzeSquad(mockSquad, context);
+  
+  // 4. Recalcular debugScores pasando allPlayers para que el Depth Chart vea a los lesionados (ej. Mbappé)
+  if (result.debugScores) {
+    const onceSet = new Set(result.once);
+    const benchSet = new Set(result.banquillo);
+    result.debugScores = mockSquad
+      .filter((p) => p.status !== 'injured' && p.status !== 'suspended')
+      .map((p) => {
+        const bd = playerScoreBreakdown(p, strategy, mockSquad, allPlayers);
+        const role = onceSet.has(p.name) ? 'starter' as const
+          : benchSet.has(p.name) ? 'bench' as const
+          : 'out' as const;
+        return {
+          name: p.name, pos: p.pos, total: Math.round(bd.total * 100) / 100,
+          reliable: Math.round(bd.reliable * 100) / 100,
+          recent: Math.round(bd.recent * 100) / 100,
+          fixture: Math.round(bd.fixture * 100) / 100,
+          flags: Math.round(bd.flags * 100) / 100,
+          reliability: Math.round(bd.reliability * 100) / 100,
+          availability: Math.round(bd.availability * 100) / 100,
+          workload: Math.round(bd.workload * 100) / 100,
+          live: Math.round(bd.live * 100) / 100,
+          managed: Math.round(bd.managed * 100) / 100,
+          bounceBack: Math.round(bd.bounceBack * 100) / 100,
+          momentum: Math.round(bd.momentum * 100) / 100,
+          motivation: Math.round(bd.motivation * 100) / 100,
+          consistency: Math.round(bd.consistency * 100) / 100,
+          zeroRate: Math.round(bd.zeroRate * 100) / 100,
+          ceiling: Math.round(bd.ceiling * 100) / 100,
+          priceExp: Math.round(bd.priceExp * 100) / 100,
+          schedule: Math.round(bd.schedule * 100) / 100,
+          trendSlope: Math.round(bd.trendSlope * 100) / 100,
+          recencyW: Math.round(bd.recencyW * 100) / 100,
+          scarcity: Math.round(bd.scarcity * 100) / 100,
+          stack: Math.round(bd.stack * 100) / 100,
+          posRelative: Math.round(bd.posRelative * 100) / 100,
+          clutch: Math.round(bd.clutch * 100) / 100,
+          fatigue: Math.round(bd.fatigue * 100) / 100,
+          marginal: Math.round(bd.marginal * 100) / 100,
+          timing: Math.round(bd.timing * 100) / 100,
+          diversification: Math.round(bd.diversification * 100) / 100,
+          cleanSheet: Math.round(bd.cleanSheet * 100) / 100,
+          seasonPhase: Math.round(bd.seasonPhase * 100) / 100,
+          meanReversion: Math.round(bd.meanReversion * 100) / 100,
+          derby: Math.round(bd.derby * 100) / 100,
+          depthOpportunity: Math.round(bd.depthOpportunity * 100) / 100,
+          peakRatio: Math.round(bd.peakRatio * 100) / 100,
+          starterAvg: Math.round(bd.starterAvg * 100) / 100,
+          status: p.status, lastFive: p.lastFive, role,
+        };
+      })
+      .sort((a, b) => b.total - a.total);
+  }
+
+  // 5. Modificar ligeramente el razonamiento para que tenga sentido en este contexto global
+  if (result.resumen) {
+    result.resumen.razonamiento = `Se han analizado ${allPlayers.length} jugadores de LaLiga preseleccionando a los 50 mejores. ${result.resumen.razonamiento || ''}`;
+    
+    // Calcular el precio total del once ideal
+    const oncePrice = result.once.reduce((total, playerName) => {
+      const player = allPlayers.find(p => p.name === playerName);
+      return total + (player?.price || 0);
+    }, 0);
+    result.resumen.precio_equipo = oncePrice;
+  }
+  
+  return result;
 }
 
 export async function generateNewsArticle(topic: string): Promise<Record<string, unknown>> {

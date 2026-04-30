@@ -146,6 +146,45 @@ interface AnalysisResult {
   argumentos_banquillo?: DecisionItem[];
   liveCheck?: LiveCheck;
   adjustedSquad?: Player[];
+  debugScores?: {
+    name: string;
+    pos: string;
+    total: number;
+    reliable: number;
+    recent: number;
+    fixture: number;
+    flags: number;
+    reliability: number;
+    availability: number;
+    workload: number;
+    live: number;
+    managed: number;
+    bounceBack: number;
+    momentum: number;
+    motivation: number;
+    consistency: number;
+    zeroRate: number;
+    ceiling: number;
+    priceExp: number;
+    schedule: number;
+    trendSlope: number;
+    recencyW: number;
+    scarcity: number;
+    stack: number;
+    posRelative: number;
+    clutch: number;
+    fatigue: number;
+    marginal: number;
+    timing: number;
+    diversification: number;
+    cleanSheet: number;
+    seasonPhase: number;
+    meanReversion: number;
+    derby: number;
+    status: string;
+    lastFive: number[];
+    role: 'starter' | 'bench' | 'out';
+  }[];
 }
 
 interface ToneStyle {
@@ -585,14 +624,16 @@ function Pitch({ formation, eleven, captain }: { formation: string; eleven: stri
       <rect x={width * 0.2} y={height - 60} width={width * 0.6} height={52} fill="none" stroke="rgba(255,255,255,0.12)" rx={2} />
       {points.map((point) => (
         <g key={point.name}>
-          <circle cx={point.x} cy={point.y} r={17} fill={point.captain ? '#f59e0b' : 'white'} />
-          <text x={point.x} y={point.y + 2} textAnchor="middle" fontSize={7} fontWeight="700" fill={point.captain ? '#78350f' : '#111'}>
+          <svg x={point.x - 16} y={point.y - 20} width={32} height={32} viewBox="0 0 24 24" fill={point.captain ? '#f59e0b' : '#f3f4f6'} stroke={point.captain ? '#b45309' : '#9ca3af'} strokeWidth={1}>
+            <path d="M20.38 3.46 16 2a8 8 0 0 1-8 0L3.62 3.46a2 2 0 0 0-1.34 2.23l.58 3.47a1 1 0 0 0 .99.84H6v10c0 1.1.9 2 2 2h8a2 2 0 0 0 2-2V10h2.15a1 1 0 0 0 .99-.84l.58-3.47a2 2 0 0 0-1.34-2.23z"></path>
+          </svg>
+          <text x={point.x} y={point.y + 22} textAnchor="middle" fontSize={7} fontWeight="800" fill="#f3f4f6" style={{ textShadow: '0px 1px 2px rgba(0,0,0,0.8)' }}>
             {point.name.split(' ').slice(-1)[0].substring(0, 9)}
           </text>
           {point.captain && (
             <>
-              <circle cx={point.x + 13} cy={point.y - 13} r={7} fill="#ef4444" />
-              <text x={point.x + 13} y={point.y - 11} textAnchor="middle" fontSize={8} fontWeight="700" fill="white">C</text>
+              <circle cx={point.x + 10} cy={point.y - 12} r={7} fill="#ef4444" stroke="#7f1d1d" strokeWidth={1} />
+              <text x={point.x + 10} y={point.y - 9} textAnchor="middle" fontSize={7} fontWeight="800" fill="white">C</text>
             </>
           )}
         </g>
@@ -1131,13 +1172,16 @@ export default function AnalyzerPage() {
             <div style={{ width: 30, height: 30, borderRadius: 7, background: '#16a34a', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 800 }}>B</div>
             <span style={{ fontWeight: 800, fontSize: 16 }}>BiwengerIA</span>
           </a>
-          <div style={{ display: 'flex', gap: 8 }}>
-            <button onClick={() => { setResult(null); setView('builder'); }} style={{ padding: '8px 15px', borderRadius: 8, border: '1px solid rgba(255,255,255,0.10)', background: 'rgba(255,255,255,0.05)', color: '#f3f4f6', cursor: 'pointer', fontSize: 13 }}>
-              Volver
-            </button>
-            <button onClick={analyze} disabled={loading} style={{ padding: '8px 15px', borderRadius: 8, border: '1px solid rgba(34,197,94,0.30)', background: 'rgba(34,197,94,0.12)', color: '#4ade80', cursor: 'pointer', fontSize: 13, fontWeight: 700 }}>
-              Recalcular
-            </button>
+          <div style={{ display: 'flex', gap: 16, alignItems: 'center' }}>
+            <a href="/mejor-11" style={{ color: '#3b82f6', textDecoration: 'none', fontSize: 13, fontWeight: 700 }}>🏆 Mejor 11</a>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button onClick={() => { setResult(null); setView('builder'); }} style={{ padding: '8px 15px', borderRadius: 8, border: '1px solid rgba(255,255,255,0.10)', background: 'rgba(255,255,255,0.05)', color: '#f3f4f6', cursor: 'pointer', fontSize: 13 }}>
+                Volver
+              </button>
+              <button onClick={analyze} disabled={loading} style={{ padding: '8px 15px', borderRadius: 8, border: '1px solid rgba(34,197,94,0.30)', background: 'rgba(34,197,94,0.12)', color: '#4ade80', cursor: 'pointer', fontSize: 13, fontWeight: 700 }}>
+                Recalcular
+              </button>
+            </div>
           </div>
         </nav>
 
@@ -1482,6 +1526,104 @@ export default function AnalyzerPage() {
               </div>
             </section>
           )}
+
+          {(result.debugScores || []).length > 0 && (
+            <section style={{ marginTop: 18 }}>
+              <p style={{ margin: '0 0 10px 0', fontSize: 12, color: '#6b7280', fontWeight: 800, letterSpacing: '0.08em' }}>RADIOGRAFIA DE SCORES (DEBUG)</p>
+              <div style={{ overflowX: 'auto', borderRadius: 12, border: '1px solid rgba(255,255,255,0.08)' }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11 }}>
+                  <thead>
+                    <tr style={{ background: 'rgba(255,255,255,0.06)' }}>
+                      <th style={{ padding: '8px 10px', textAlign: 'left', fontWeight: 800, color: '#9ca3af', position: 'sticky', left: 0, background: '#0f1a0f', zIndex: 1 }}>Jugador</th>
+                      <th style={{ padding: '8px 6px', textAlign: 'center', fontWeight: 800, color: '#9ca3af' }}>Pos</th>
+                      <th style={{ padding: '8px 6px', textAlign: 'center', fontWeight: 800, color: '#f59e0b' }}>TOTAL</th>
+                      <th style={{ padding: '8px 6px', textAlign: 'center', fontWeight: 700, color: '#6b7280' }}>Media</th>
+                      <th style={{ padding: '8px 6px', textAlign: 'center', fontWeight: 700, color: '#6b7280' }}>Forma</th>
+                      <th style={{ padding: '8px 6px', textAlign: 'center', fontWeight: 700, color: '#6b7280' }}>Rival</th>
+                      <th style={{ padding: '8px 6px', textAlign: 'center', fontWeight: 700, color: '#6b7280' }}>Flag</th>
+                      <th style={{ padding: '8px 6px', textAlign: 'center', fontWeight: 700, color: '#6b7280' }}>Fiab.</th>
+                      <th style={{ padding: '8px 6px', textAlign: 'center', fontWeight: 700, color: '#6b7280' }}>Disp.</th>
+                      <th style={{ padding: '8px 6px', textAlign: 'center', fontWeight: 700, color: '#6b7280' }}>Carga</th>
+                      <th style={{ padding: '8px 6px', textAlign: 'center', fontWeight: 700, color: '#6b7280' }}>Live</th>
+                      <th style={{ padding: '8px 6px', textAlign: 'center', fontWeight: 700, color: '#6b7280' }}>Vuelta</th>
+                      <th style={{ padding: '8px 6px', textAlign: 'center', fontWeight: 700, color: '#6b7280' }}>Rebote</th>
+                      <th style={{ padding: '8px 6px', textAlign: 'center', fontWeight: 700, color: '#6b7280' }}>Racha</th>
+                      <th style={{ padding: '8px 6px', textAlign: 'center', fontWeight: 700, color: '#6b7280' }}>Motiv.</th>
+                      <th style={{ padding: '8px 6px', textAlign: 'center', fontWeight: 700, color: '#6b7280' }}>Consist.</th>
+                      <th style={{ padding: '8px 6px', textAlign: 'center', fontWeight: 700, color: '#6b7280' }}>Ceros</th>
+                      <th style={{ padding: '8px 6px', textAlign: 'center', fontWeight: 700, color: '#6b7280' }}>Techo</th>
+                      <th style={{ padding: '8px 6px', textAlign: 'center', fontWeight: 700, color: '#6b7280' }}>Precio</th>
+                      <th style={{ padding: '8px 6px', textAlign: 'center', fontWeight: 700, color: '#6b7280' }}>Presion</th>
+                      <th style={{ padding: '8px 6px', textAlign: 'center', fontWeight: 700, color: '#6b7280' }}>Tend.</th>
+                      <th style={{ padding: '8px 6px', textAlign: 'center', fontWeight: 700, color: '#6b7280' }}>EMA</th>
+                      <th style={{ padding: '8px 6px', textAlign: 'center', fontWeight: 700, color: '#6b7280' }}>Escas.</th>
+                      <th style={{ padding: '8px 6px', textAlign: 'center', fontWeight: 700, color: '#6b7280' }}>Stack</th>
+                      <th style={{ padding: '8px 6px', textAlign: 'center', fontWeight: 700, color: '#6b7280' }}>vsPos</th>
+                      <th style={{ padding: '8px 6px', textAlign: 'center', fontWeight: 700, color: '#6b7280' }}>Clutch</th>
+                      <th style={{ padding: '8px 6px', textAlign: 'center', fontWeight: 700, color: '#6b7280' }}>Fatiga</th>
+                      <th style={{ padding: '8px 6px', textAlign: 'center', fontWeight: 700, color: '#6b7280' }}>Margin.</th>
+                      <th style={{ padding: '8px 6px', textAlign: 'center', fontWeight: 700, color: '#6b7280' }}>Hora</th>
+                      <th style={{ padding: '8px 6px', textAlign: 'center', fontWeight: 700, color: '#6b7280' }}>Divers.</th>
+                      <th style={{ padding: '8px 6px', textAlign: 'center', fontWeight: 700, color: '#6b7280' }}>CSheet</th>
+                      <th style={{ padding: '8px 6px', textAlign: 'center', fontWeight: 700, color: '#6b7280' }}>Fase</th>
+                      <th style={{ padding: '8px 6px', textAlign: 'center', fontWeight: 700, color: '#6b7280' }}>Regres.</th>
+                      <th style={{ padding: '8px 6px', textAlign: 'center', fontWeight: 700, color: '#6b7280' }}>Derbi</th>
+                      <th style={{ padding: '8px 6px', textAlign: 'center', fontWeight: 700, color: '#6b7280' }}>Ult.5</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {result.debugScores!.map((row) => {
+                      const roleBg = row.role === 'starter' ? 'rgba(34,197,94,0.08)' : row.role === 'bench' ? 'rgba(251,191,36,0.06)' : 'transparent';
+                      const roleColor = row.role === 'starter' ? '#4ade80' : row.role === 'bench' ? '#fbbf24' : '#6b7280';
+                      const cellColor = (v: number) => v > 0.5 ? '#4ade80' : v < -0.5 ? '#f87171' : '#9ca3af';
+                      return (
+                        <tr key={row.name} style={{ background: roleBg, borderBottom: '1px solid rgba(255,255,255,0.04)' }}>
+                          <td style={{ padding: '6px 10px', fontWeight: 800, color: roleColor, whiteSpace: 'nowrap', position: 'sticky', left: 0, background: row.role === 'starter' ? '#0f1a0f' : row.role === 'bench' ? '#151a0f' : '#0a0f0a', zIndex: 1 }}>
+                            {row.role === 'starter' ? '✓ ' : row.role === 'bench' ? '⏸ ' : ''}{row.name}
+                          </td>
+                          <td style={{ padding: '6px', textAlign: 'center', color: '#9ca3af' }}>{row.pos}</td>
+                          <td style={{ padding: '6px', textAlign: 'center', fontWeight: 900, color: '#f59e0b' }}>{row.total.toFixed(1)}</td>
+                          <td style={{ padding: '6px', textAlign: 'center', color: cellColor(row.reliable) }}>{row.reliable.toFixed(1)}</td>
+                          <td style={{ padding: '6px', textAlign: 'center', color: cellColor(row.recent) }}>{row.recent.toFixed(1)}</td>
+                          <td style={{ padding: '6px', textAlign: 'center', color: cellColor(row.fixture) }}>{row.fixture.toFixed(1)}</td>
+                          <td style={{ padding: '6px', textAlign: 'center', color: cellColor(row.flags) }}>{row.flags.toFixed(1)}</td>
+                          <td style={{ padding: '6px', textAlign: 'center', color: cellColor(row.reliability) }}>{row.reliability.toFixed(1)}</td>
+                          <td style={{ padding: '6px', textAlign: 'center', color: cellColor(row.availability) }}>{row.availability.toFixed(1)}</td>
+                          <td style={{ padding: '6px', textAlign: 'center', color: cellColor(row.workload) }}>{row.workload.toFixed(1)}</td>
+                          <td style={{ padding: '6px', textAlign: 'center', color: cellColor(row.live) }}>{row.live.toFixed(1)}</td>
+                          <td style={{ padding: '6px', textAlign: 'center', color: cellColor(row.managed) }}>{row.managed.toFixed(1)}</td>
+                          <td style={{ padding: '6px', textAlign: 'center', color: cellColor(row.bounceBack) }}>{row.bounceBack.toFixed(1)}</td>
+                          <td style={{ padding: '6px', textAlign: 'center', color: cellColor(row.momentum) }}>{row.momentum.toFixed(1)}</td>
+                          <td style={{ padding: '6px', textAlign: 'center', color: cellColor(row.motivation) }}>{row.motivation.toFixed(1)}</td>
+                          <td style={{ padding: '6px', textAlign: 'center', color: cellColor(row.consistency) }}>{row.consistency.toFixed(1)}</td>
+                          <td style={{ padding: '6px', textAlign: 'center', color: cellColor(row.zeroRate) }}>{row.zeroRate.toFixed(1)}</td>
+                          <td style={{ padding: '6px', textAlign: 'center', color: cellColor(row.ceiling) }}>{row.ceiling.toFixed(1)}</td>
+                          <td style={{ padding: '6px', textAlign: 'center', color: cellColor(row.priceExp) }}>{row.priceExp.toFixed(1)}</td>
+                          <td style={{ padding: '6px', textAlign: 'center', color: cellColor(row.schedule) }}>{row.schedule.toFixed(1)}</td>
+                          <td style={{ padding: '6px', textAlign: 'center', color: cellColor(row.trendSlope) }}>{row.trendSlope.toFixed(1)}</td>
+                          <td style={{ padding: '6px', textAlign: 'center', color: cellColor(row.recencyW) }}>{row.recencyW.toFixed(1)}</td>
+                          <td style={{ padding: '6px', textAlign: 'center', color: cellColor(row.scarcity) }}>{row.scarcity.toFixed(1)}</td>
+                          <td style={{ padding: '6px', textAlign: 'center', color: cellColor(row.stack) }}>{row.stack.toFixed(1)}</td>
+                          <td style={{ padding: '6px', textAlign: 'center', color: cellColor(row.posRelative) }}>{row.posRelative.toFixed(1)}</td>
+                          <td style={{ padding: '6px', textAlign: 'center', color: cellColor(row.clutch) }}>{row.clutch.toFixed(1)}</td>
+                          <td style={{ padding: '6px', textAlign: 'center', color: cellColor(row.fatigue) }}>{row.fatigue.toFixed(1)}</td>
+                          <td style={{ padding: '6px', textAlign: 'center', color: cellColor(row.marginal) }}>{row.marginal.toFixed(1)}</td>
+                          <td style={{ padding: '6px', textAlign: 'center', color: cellColor(row.timing) }}>{row.timing.toFixed(1)}</td>
+                          <td style={{ padding: '6px', textAlign: 'center', color: cellColor(row.diversification) }}>{row.diversification.toFixed(1)}</td>
+                          <td style={{ padding: '6px', textAlign: 'center', color: cellColor(row.cleanSheet) }}>{row.cleanSheet.toFixed(1)}</td>
+                          <td style={{ padding: '6px', textAlign: 'center', color: cellColor(row.seasonPhase) }}>{row.seasonPhase.toFixed(1)}</td>
+                          <td style={{ padding: '6px', textAlign: 'center', color: cellColor(row.meanReversion) }}>{row.meanReversion.toFixed(1)}</td>
+                          <td style={{ padding: '6px', textAlign: 'center', color: cellColor(row.derby) }}>{row.derby.toFixed(1)}</td>
+                          <td style={{ padding: '6px', textAlign: 'center', color: '#6b7280', fontSize: 10 }}>{row.lastFive.join(',')}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+              <p style={{ margin: '8px 0 0 0', fontSize: 11, color: '#4b5563' }}>✓ = Titular · ⏸ = Banquillo · Verde = ayuda · Rojo = penaliza · 32 dimensiones por jugador</p>
+            </section>
+          )}
         </div>
       </main>
     );
@@ -1527,7 +1669,7 @@ export default function AnalyzerPage() {
                   {POS_LABEL[pos]}
                 </div>
               ))}
-              <div style={{ marginLeft: 'auto', fontSize: 12, color: '#6b7280' }}>{squad.length}/16 jugadores</div>
+              <div style={{ marginLeft: 'auto', fontSize: 12, color: '#6b7280' }}>{squad.length}/25 jugadores</div>
             </div>
 
             <div style={{ position: 'relative', marginBottom: 12, zIndex: 20 }}>

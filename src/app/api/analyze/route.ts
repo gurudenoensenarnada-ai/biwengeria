@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { analyzeSquad } from '@/lib/claude';
+import { GET as getPlayers } from '../players/route';
 import { normalizeStoredPlayer, type Player } from '@/lib/biwenger';
 import { hydratePlayerContext, parseRoundNumber } from '@/lib/player-context';
 import { applySignalsToSquad, buildPlayerSignals, scrapeInjuryNews } from '@/lib/scraper';
@@ -74,8 +75,8 @@ export async function POST(req: NextRequest) {
 
     const { squad, context } = await req.json();
 
-    if (!Array.isArray(squad) || squad.length < 11 || squad.length > 16) {
-      return NextResponse.json({ error: 'La plantilla debe tener entre 11 y 16 jugadores.' }, { status: 400 });
+    if (!Array.isArray(squad) || squad.length < 11 || squad.length > 25) {
+      return NextResponse.json({ error: 'La plantilla debe tener entre 11 y 25 jugadores.' }, { status: 400 });
     }
 
     const cleanSquad = squad.map(normalizeStoredPlayer);
@@ -142,7 +143,19 @@ export async function POST(req: NextRequest) {
       strategy: cleanStrategy(context?.strategy),
     };
 
-    const result = await analyzeSquad(hydratedSquad, safeContext);
+    // Obtener todos los jugadores de LaLiga para calcular el "Radar de Gangas" y Depth Chart
+    let allPlayersList: Player[] | undefined = undefined;
+    try {
+      const playersRes = await getPlayers();
+      if (playersRes.ok) {
+        const data = await playersRes.json();
+        allPlayersList = data.players as Player[];
+      }
+    } catch (e) {
+      console.error('Error cargando global players para el radar:', e);
+    }
+
+    const result = await analyzeSquad(hydratedSquad, safeContext, allPlayersList);
     const liveAlerts = buildLiveAlerts(signals);
     const existingAlerts = Array.isArray(result.alertas) ? result.alertas : [];
     const mergedAlerts = [...new Set([...liveAlerts, ...existingAlerts])].slice(0, 8);
